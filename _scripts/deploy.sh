@@ -35,6 +35,48 @@ if ! git diff --quiet -- _og/card.html; then
   ./_scripts/make-og.sh
 fi
 
+# Pushing is not publishing. GitHub Pages builds the site after the push, and
+# that build can fail on GitHub's side -- it did on 7 Dec 2026, and the script
+# printed "live in a minute or two" while the old site stayed up for 25
+# minutes. So: take a file this commit actually changed, and poll the real
+# site until it serves that file's current contents.
+verify_published() {
+  probe=$(git show --name-only --pretty=format: HEAD |
+          grep -vE '^_|^$' | grep -E '\.(html|xml|css|txt)$' | head -1)
+  if [ -z "$probe" ]; then
+    echo "published: nothing public changed in this commit, nothing to check"
+    return 0
+  fi
+
+  # farma/x/index.html -> /farma/x/ ; index.html -> / ; sitemap.xml -> /sitemap.xml
+  case "$probe" in
+    */index.html) path="/${probe%index.html}" ;;
+    index.html)   path="/" ;;
+    *)            path="/$probe" ;;
+  esac
+  want=$(shasum -a 256 < "$probe" | cut -d' ' -f1)
+
+  i=0
+  while [ "$i" -lt 30 ]; do
+    i=$((i + 1))
+    got=$(curl -s --max-time 25 "https://zivefarmy.cz${path}?cb=$$$i" | shasum -a 256 | cut -d' ' -f1)
+    if [ "$got" = "$want" ]; then
+      echo "published and verified - https://zivefarmy.cz/ is serving this commit"
+      return 0
+    fi
+    sleep 10
+  done
+
+  echo "" >&2
+  echo "WARNING: pushed, but zivefarmy.cz is STILL serving the old version after 5 minutes." >&2
+  echo "  checked: https://zivefarmy.cz${path}" >&2
+  echo "  The commit is safely on GitHub; only the publish step is stuck or failed." >&2
+  echo "  Look for a red run here: https://github.com/patrycjaszuscik/zivefarmy.cz/actions" >&2
+  echo "  A build that 'failed at startup' is usually GitHub's fault, not yours -- retry with:" >&2
+  echo "    git commit --allow-empty -m 'Retrigger Pages build' && git push" >&2
+  return 1
+}
+
 if [ -z "$(git status --porcelain)" ]; then
   echo "nothing changed - nothing to publish"
 else
@@ -44,5 +86,6 @@ else
   [ "$n" -gt 20 ] && echo "  ... and $((n - 20)) more"
   git commit -m "${1:-Update map}"
   git push
-  echo "pushed - live in a minute or two at https://zivefarmy.cz/"
+  echo "pushed - waiting for GitHub Pages to publish it..."
+  verify_published
 fi
